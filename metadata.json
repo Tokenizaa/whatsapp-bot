@@ -1,0 +1,6 @@
+{
+  "name": "WA Connect",
+  "description": "Plataforma SaaS multi-instância para gestão centralizada de contas e conversas WhatsApp via Baileys.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

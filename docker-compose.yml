@@ -1,0 +1,25 @@
+services:
+  wa-connect:
+    build: .
+    container_name: wa-connect
+    restart: unless-stopped
+    ports:
+      - "3000:3000"
+    environment:
+      PORT: "3000"
+      NODE_ENV: "production"
+      APP_URL: "http://localhost:3000"
+      DATA_DIR: "/app/data"
+      DATABASE_PATH: "/app/data/wa-connect.db"
+      SESSIONS_DIR: "/app/data/sessions"
+      MEDIA_DIR: "/app/data/media"
+      BACKUPS_DIR: "/app/data/backups"
+      WA_RECONNECT_BASE_MS: "2000"
+      WA_RECONNECT_MAX_MS: "60000"
+      WA_MAX_RECONNECT_ATTEMPTS: "12"
+      LOG_LEVEL: "info"
+    volumes:
+      - wa_connect_data:/app/data
+
+volumes:
+  wa_connect_data:
