@@ -186,6 +186,64 @@ CREATE TABLE IF NOT EXISTS app_settings (
 );
 `;
 
+const INDEX_STATEMENT_PATTERN = /CREATE INDEX IF NOT EXISTS [^;]+;/g;
+
+// These tables gained instance scoping when WA Connect moved to multi-instance storage.
+// Older SQLite files may already contain the tables, so CREATE TABLE IF NOT EXISTS alone
+// cannot add the new column. Keep this list explicit: identifiers are never user input.
+const INSTANCE_SCOPED_TABLES = [
+  'instance_members',
+  'lid_pn_mappings',
+  'contacts',
+  'conversations',
+  'messages',
+  'message_state_transitions',
+  'system_logs',
+] as const;
+
+function tableExists(db: AppDatabase, table: string): boolean {
+  return Boolean(
+    db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(table)
+  );
+}
+
+function tableHasColumn(db: AppDatabase, table: string, column: string): boolean {
+  const columns = db.prepare(`PRAGMA table_info("${table}")`).all() as Array<{ name: string }>;
+  return columns.some((entry) => entry.name === column);
+}
+
+/**
+ * Upgrade legacy single-instance tables without dropping or recreating user data.
+ * Rows can only be assigned automatically when exactly one instance exists; when
+ * multiple instances exist, guessing would silently attach customer data to the
+ * wrong WhatsApp account, so the transaction aborts with a diagnostic.
+ */
+function migrateLegacyInstanceColumns(db: AppDatabase): void {
+  const migrate = db.transaction(() => {
+    const instances = db.prepare('SELECT id FROM instances LIMIT 2').all() as Array<{ id: string }>;
+
+    for (const table of INSTANCE_SCOPED_TABLES) {
+      if (!tableExists(db, table) || tableHasColumn(db, table, 'instance_id')) {
+        continue;
+      }
+
+      const rowCount = (db.prepare(`SELECT COUNT(*) AS count FROM "${table}"`).get() as { count: number }).count;
+      if (rowCount > 0 && instances.length !== 1) {
+        throw new Error(
+          `Cannot safely migrate legacy table "${table}": found ${rowCount} rows and ${instances.length > 1 ? 'multiple instances' : 'no existing instance'}. No rows were changed; resolve the instance mapping before retrying.`
+        );
+      }
+
+      db.exec(`ALTER TABLE "${table}" ADD COLUMN instance_id TEXT`);
+      if (rowCount > 0) {
+        db.prepare(`UPDATE "${table}" SET instance_id = ? WHERE instance_id IS NULL`).run(instances[0].id);
+      }
+    }
+  });
+
+  migrate();
+}
+
 export function openDatabase(dbPath: string): AppDatabase {
   if (dbPath !== ':memory:') {
     const dir = path.dirname(dbPath);
@@ -195,11 +253,24 @@ export function openDatabase(dbPath: string): AppDatabase {
   }
 
   const db = new Database(dbPath);
-  if (dbPath !== ':memory:') {
-    db.pragma('journal_mode = WAL');
+  try {
+    if (dbPath !== ':memory:') {
+      db.pragma('journal_mode = WAL');
+    }
+    db.pragma('foreign_keys = ON');
+    db.pragma('busy_timeout = 5000');
+
+    // Create/retain tables first, then upgrade existing legacy tables, and only
+    // then create indexes that reference instance_id.
+    const indexStatements = SCHEMA_SQL.match(INDEX_STATEMENT_PATTERN) ?? [];
+    const tablesSql = SCHEMA_SQL.replace(INDEX_STATEMENT_PATTERN, '');
+    db.exec(tablesSql);
+    migrateLegacyInstanceColumns(db);
+    db.exec(indexStatements.join('\n'));
+
+    return db;
+  } catch (error) {
+    db.close();
+    throw error;
   }
-  db.pragma('foreign_keys = ON');
-  db.pragma('busy_timeout = 5000');
-  db.exec(SCHEMA_SQL);
-  return db;
 }
